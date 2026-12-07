@@ -43,7 +43,9 @@ COL_CANDIDATES = {
     "build":   ["buildYear", "건축년도"],
 }
 
-DEPOSIT_BINS = [0, 300, 500, 1000, 2000, 100000]          # 단위: 만원
+ONEROOM_MAX_AREA = 40                    # ㎡, 오피스텔·연립의 원룸 기준
+
+DEPOSIT_BINS =[0, 300, 500, 1000, 2000, 100000]          # 단위: 만원
 DEPOSIT_LABELS = ["~300", "300~500", "500~1000", "1000~2000", "2000~"]
 
 
@@ -134,10 +136,25 @@ def main():
     for k in ["deposit", "rent", "area", "year", "month", "build"]:
         std[k] = to_num(std[k])
 
+    # 계약 구분(신규/갱신), 전용면적(오피스텔·연립만 있음)
+    std["계약구분"] = raw["contractType"] if "contractType" in raw.columns else ""
+    std["전용면적"] = to_num(raw["excluUseAr"]) if "excluUseAr" in raw.columns else None
+
     # 월세만, 부산대 주변 동만
     df = std[std["rent"] > 0].copy()
     if TARGET_DONGS:
         df = df[df["dong"].isin(TARGET_DONGS)]
+
+    # 갱신 계약은 예전 가격이라 지금 시세를 낮게 보이게 함 → 제외
+    before = len(df)
+    df = df[df["계약구분"].fillna("").astype(str).str.strip() != "갱신"]
+    print(f"\n갱신 계약 제외: {before - len(df)}건")
+
+    # 오피스텔·연립은 전용면적 40㎡(약 12평) 이하만 → 원룸·소형 위주
+    # (단독/다가구는 방 하나의 면적이 공개되지 않아 그대로 둠)
+    big = df["전용면적"].notna() & (df["전용면적"] > ONEROOM_MAX_AREA)
+    df = df[~big]
+    print(f"전용 {ONEROOM_MAX_AREA}㎡ 초과(투룸 이상 추정) 제외: {int(big.sum())}건")
 
     df["보증금구간"] = pd.cut(df["deposit"], bins=DEPOSIT_BINS, labels=DEPOSIT_LABELS, right=True)
 
@@ -148,12 +165,23 @@ def main():
                     상위25=lambda s: s.quantile(0.75))
                .round(1))
 
+    # 주택유형별로도 따로 (다가구 원룸 vs 오피스텔은 가격대가 다름)
+    by_type = (df.groupby(["주택유형", "보증금구간"], observed=True)["rent"]
+                 .agg(거래수="count",
+                      하위25=lambda s: s.quantile(0.25),
+                      월세중앙값="median",
+                      상위25=lambda s: s.quantile(0.75))
+                 .round(1))
+
     df.to_csv("pnu_monthly_rent.csv", index=False, encoding="utf-8-sig")
     table.to_csv("pnu_rent_table.csv", encoding="utf-8-sig")
+    by_type.to_csv("pnu_rent_by_type.csv", encoding="utf-8-sig")
 
-    print("\n=== 부산대 주변 보증금 구간별 월세 시세 (단위: 만원) ===")
+    print("\n=== 부산대 주변 보증금 구간별 월세 시세 (신규계약, 단위: 만원) ===")
     print(table.to_string())
-    print("\n저장: pnu_monthly_rent.csv (정리된 거래), pnu_rent_table.csv (시세표)")
+    print("\n=== 주택유형별 시세 ===")
+    print(by_type.to_string())
+    print("\n저장: pnu_monthly_rent.csv, pnu_rent_table.csv, pnu_rent_by_type.csv")
 
 
 if __name__ == "__main__":
